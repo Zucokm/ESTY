@@ -11,23 +11,26 @@ return new class extends Migration
      */
     public function up(): void
     {
-        // Admin 1: admin@shop.com (Password: admin123)
-        User::updateOrCreate(
+        $defaultPassword = env('ADMIN_DEFAULT_PASSWORD');
+        if (empty($defaultPassword)) {
+            return;
+        }
+
+        User::firstOrCreate(
             ['email' => 'admin@shop.com'],
             [
                 'name' => 'ESTY Admin',
-                'password' => Hash::make('admin123'),
+                'password' => Hash::make($defaultPassword),
                 'role' => 'admin',
                 'email_verified_at' => now(),
             ]
         );
 
-        // Admin 2: admin@gmail.com (Password: admin123)
-        User::updateOrCreate(
+        User::firstOrCreate(
             ['email' => 'admin@gmail.com'],
             [
                 'name' => 'ESTY Admin',
-                'password' => Hash::make('admin123'),
+                'password' => Hash::make($defaultPassword),
                 'role' => 'admin',
                 'email_verified_at' => now(),
             ]
