@@ -25,21 +25,37 @@ class OrderService
                 $totalAmount = 0;
                 $verifiedPrices = [];
                 
-                // 1. Lock rows, validate variant stock levels, and securely resolve prices first
+                // 1. Aggregate quantities per variant to prevent duplicate-line overselling
+                $requestedQuantities = [];
                 foreach ($data['items'] as $itemData) {
-                    $variant = ProductVariant::with('product')->lockForUpdate()->findOrFail($itemData['variant_id']);
-                    
-                    if ($variant->stock_quantity < $itemData['quantity']) {
+                    $variantId = $itemData['variant_id'];
+                    $requestedQuantities[$variantId] = ($requestedQuantities[$variantId] ?? 0) + (int) $itemData['quantity'];
+                }
+
+                // 2. Lock each unique variant row once, validate total stock, and securely resolve prices
+                $lockedVariants = [];
+                $verifiedPrices = [];
+                foreach ($requestedQuantities as $variantId => $totalQty) {
+                    $variant = ProductVariant::with('product')->lockForUpdate()->findOrFail($variantId);
+
+                    if ($variant->stock_quantity < $totalQty) {
                         throw ValidationException::withMessages([
                             'items' => "Insufficient stock for size: {$variant->size}, color: {$variant->color}. Only {$variant->stock_quantity} remaining."
                         ]);
                     }
-                    
-                    // Securely resolve the product price from the database state
-                    $actualPrice = (float) $variant->product->base_price + (float) ($variant->additional_price ?? 0);
-                    $verifiedPrices[$variant->id] = $actualPrice;
-                    
-                    $totalAmount += $actualPrice * $itemData['quantity'];
+
+                    $lockedVariants[$variantId] = $variant;
+                    $verifiedPrices[$variantId] = (float) $variant->product->base_price + (float) ($variant->additional_price ?? 0);
+                }
+
+                foreach ($data['items'] as $itemData) {
+                    $variant = $lockedVariants[$itemData['variant_id']];
+                    if ((int) $itemData['product_id'] !== (int) $variant->product_id) {
+                        throw ValidationException::withMessages([
+                            'items' => 'Invalid product and variant combination.'
+                        ]);
+                    }
+                    $totalAmount += $verifiedPrices[$variant->id] * (int) $itemData['quantity'];
                 }
 
                 $discountAmount = 0;
@@ -63,7 +79,7 @@ class OrderService
                     }
                 }
 
-                // 2. Create the Order record
+                // 3. Create the Order record
                 $order = Order::create([
                     'user_id' => $userId,
                     'total_amount' => $totalAmount,
@@ -77,14 +93,17 @@ class OrderService
                     'payment_method' => $data['payment_method'] ?? 'cod',
                 ]);
 
-                // 3. Deduct stock levels and save order item lines
+                // 4. Deduct aggregated stock levels and save order item lines using verified product_id
+                foreach ($requestedQuantities as $variantId => $totalQty) {
+                    $lockedVariants[$variantId]->decrement('stock_quantity', $totalQty);
+                }
+
                 foreach ($data['items'] as $itemData) {
-                    $variant = ProductVariant::findOrFail($itemData['variant_id']);
-                    $variant->decrement('stock_quantity', $itemData['quantity']);
+                    $variant = $lockedVariants[$itemData['variant_id']];
 
                     $order->items()->create([
-                        'product_id' => $itemData['product_id'],
-                        'variant_id' => $itemData['variant_id'],
+                        'product_id' => $variant->product_id,
+                        'variant_id' => $variant->id,
                         'quantity' => $itemData['quantity'],
                         'price' => $verifiedPrices[$variant->id],
                     ]);

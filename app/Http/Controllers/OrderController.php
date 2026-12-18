@@ -33,7 +33,7 @@ class OrderController extends Controller
             'items.*.variant_id' => 'required|exists:product_variants,id',
             'items.*.product_id' => 'required|exists:products,id',
             'items.*.quantity' => 'required|integer|min:1',
-            'items.*.price' => 'required|numeric|min:0',
+            'items.*.price' => 'nullable|numeric|min:0',
             'coupon_code' => 'nullable|string|exists:coupons,code',
         ]);
 
@@ -43,7 +43,13 @@ class OrderController extends Controller
             if (Auth::user()) {
                 \Illuminate\Support\Facades\Mail::to(Auth::user())->send(new \App\Mail\OrderPlaced($order));
             }
-        } catch (\Exception $e) {}
+        } catch (\Exception $e) {
+            \Illuminate\Support\Facades\Log::warning('Failed to send order confirmation email', [
+                'order_id' => $order->id,
+                'user_id' => Auth::id(),
+                'error' => $e->getMessage(),
+            ]);
+        }
 
         return redirect()->back()->with('success', 'Order processed successfully.');
     }

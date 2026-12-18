@@ -39,7 +39,7 @@ class ReturnRequestController extends Controller
         $validated = $request->validate([
             'reason' => 'required|string|max:255',
             'description' => 'required|string',
-            'images' => 'nullable|array',
+            'images' => 'nullable|array|max:5',
             'images.*' => 'image|mimes:jpeg,png,jpg|max:5120' // 5MB per image max
         ]);
 
@@ -71,12 +71,15 @@ class ReturnRequestController extends Controller
      */
     public function show($id)
     {
-        \App\Models\ReturnMessage::where('return_request_id', $id)->where('is_admin', true)->update(['is_read' => true]);
-
         $returnRequest = ReturnRequest::with(['order.items.product.images', 'order.items.variant', 'messages.user'])
             ->where('id', $id)
             ->where('user_id', Auth::id())
             ->firstOrFail();
+
+        ReturnMessage::where('return_request_id', $returnRequest->id)
+            ->where('is_admin', true)
+            ->update(['is_read' => true]);
+
         return Inertia::render('ReturnRequests/Show', [
             'returnRequest' => $returnRequest
         ]);
