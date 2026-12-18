@@ -4,13 +4,16 @@ namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
 use App\Models\Category;
+use App\Models\OrderItem;
 use App\Models\Product;
 use App\Models\ProductVariant;
 use Illuminate\Http\Request;
-use Inertia\Inertia;
-use Illuminate\Support\Str;
-use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
+use Inertia\Inertia;
 
 class ProductController extends Controller
 {
@@ -31,7 +34,7 @@ class ProductController extends Controller
     public function create()
     {
         $categories = Category::all();
-        
+
         // Auto-seed default categories if empty to keep demo fully functional
         if ($categories->isEmpty()) {
             $categories = collect([
@@ -64,47 +67,49 @@ class ProductController extends Controller
             'variants.*.size' => 'required|string|max:50',
             'variants.*.color' => 'required|string|max:50',
             'variants.*.stock_quantity' => 'required|integer|min:0',
-            'variants.*.sku' => 'nullable|string|unique:product_variants,sku',
+            'variants.*.sku' => 'nullable|string|distinct|unique:product_variants,sku',
             'variants.*.additional_price' => 'required|numeric|min:0',
         ]);
 
-        $product = Product::create([
-            'category_id' => $validated['category_id'],
-            'name' => $validated['name'],
-            'slug' => Str::slug($validated['slug']),
-            'description' => $validated['description'],
-            'base_price' => $validated['base_price'],
-            'is_active' => true,
-        ]);
-
-        // Process variants
-        foreach ($validated['variants'] as $variantData) {
-            $product->variants()->create([
-                'size' => $variantData['size'],
-                'color' => $variantData['color'],
-                'stock_quantity' => $variantData['stock_quantity'],
-                'sku' => $variantData['sku'] ?: ($product->slug . '-' . Str::slug($variantData['color']) . '-' . Str::slug($variantData['size'])),
-                'additional_price' => $variantData['additional_price'],
+        DB::transaction(function () use ($request, $validated) {
+            $product = Product::create([
+                'category_id' => $validated['category_id'],
+                'name' => $validated['name'],
+                'slug' => Str::slug($validated['slug']),
+                'description' => $validated['description'],
+                'base_price' => $validated['base_price'],
+                'is_active' => true,
             ]);
-        }
 
-        // Process color-grouped images
-        if ($request->file('color_images')) {
-            $isFirstImage = true;
-            foreach ($request->file('color_images') as $color => $files) {
-                if (is_array($files)) {
-                    foreach ($files as $index => $file) {
-                        $path = $file->store('products', 'public');
-                        $product->images()->create([
-                            'image_path' => '/storage/' . $path,
-                            'color' => $color === 'general_unspecified' ? null : $color,
-                            'is_primary' => $isFirstImage,
-                        ]);
-                        $isFirstImage = false;
+            foreach ($validated['variants'] as $variantData) {
+                $sku = $variantData['sku'] ?: ($product->slug . '-' . Str::slug($variantData['color']) . '-' . Str::slug($variantData['size']));
+
+                $product->variants()->create([
+                    'size' => $variantData['size'],
+                    'color' => $variantData['color'],
+                    'stock_quantity' => $variantData['stock_quantity'],
+                    'sku' => $sku,
+                    'additional_price' => $variantData['additional_price'],
+                ]);
+            }
+
+            if ($request->file('color_images')) {
+                $isFirstImage = true;
+                foreach ($request->file('color_images') as $color => $files) {
+                    if (is_array($files)) {
+                        foreach ($files as $file) {
+                            $path = $file->store('products', 'public');
+                            $product->images()->create([
+                                'image_path' => '/storage/' . $path,
+                                'color' => $color === 'general_unspecified' ? null : $color,
+                                'is_primary' => $isFirstImage,
+                            ]);
+                            $isFirstImage = false;
+                        }
                     }
                 }
             }
-        }
+        });
 
         Cache::forget('esty_active_products');
         return redirect()->route('admin.products.index')->with('success', 'Product, variants and images created successfully.');
@@ -152,81 +157,105 @@ class ProductController extends Controller
             'variants.*.additional_price' => 'required|numeric|min:0',
         ]);
 
-        $product->update([
-            'category_id' => $validated['category_id'],
-            'name' => $validated['name'],
-            'slug' => Str::slug($validated['slug']),
-            'description' => $validated['description'],
-            'base_price' => $validated['base_price'],
-        ]);
+        DB::transaction(function () use ($request, $product, $validated) {
+            $slug = Str::slug($validated['slug']);
 
-        // Process variants: track ids of saved/updated variants to delete missing ones
-        $savedVariantIds = [];
+            $product->update([
+                'category_id' => $validated['category_id'],
+                'name' => $validated['name'],
+                'slug' => $slug,
+                'description' => $validated['description'],
+                'base_price' => $validated['base_price'],
+            ]);
 
-        foreach ($validated['variants'] as $variantData) {
-            $sku = $variantData['sku'] ?: ($product->slug . '-' . Str::slug($variantData['color']) . '-' . Str::slug($variantData['size']));
-            
-            if (!empty($variantData['id'])) {
-                // Update existing variant
-                $variant = $product->variants()->findOrFail($variantData['id']);
-                $variant->update([
-                    'size' => $variantData['size'],
-                    'color' => $variantData['color'],
-                    'stock_quantity' => $variantData['stock_quantity'],
-                    'sku' => $sku,
-                    'additional_price' => $variantData['additional_price'],
-                ]);
-                $savedVariantIds[] = $variant->id;
-            } else {
-                // Create new variant
-                $newVariant = $product->variants()->create([
-                    'size' => $variantData['size'],
-                    'color' => $variantData['color'],
-                    'stock_quantity' => $variantData['stock_quantity'],
-                    'sku' => $sku,
-                    'additional_price' => $variantData['additional_price'],
-                ]);
-                $savedVariantIds[] = $newVariant->id;
+            $savedVariantIds = [];
+            $seenSkus = [];
+
+            foreach ($validated['variants'] as $variantData) {
+                $sku = $variantData['sku'] ?: ($slug . '-' . Str::slug($variantData['color']) . '-' . Str::slug($variantData['size']));
+
+                if (in_array($sku, $seenSkus, true)) {
+                    throw ValidationException::withMessages([
+                        'variants' => "Duplicate SKU detected in request: {$sku}."
+                    ]);
+                }
+                $seenSkus[] = $sku;
+
+                $existingQuery = ProductVariant::where('sku', $sku);
+                if (!empty($variantData['id'])) {
+                    $existingQuery->where('id', '!=', $variantData['id']);
+                }
+                if ($existingQuery->exists()) {
+                    throw ValidationException::withMessages([
+                        'variants' => "SKU '{$sku}' is already in use by another variant."
+                    ]);
+                }
+
+                if (!empty($variantData['id'])) {
+                    $variant = $product->variants()->findOrFail($variantData['id']);
+                    $variant->update([
+                        'size' => $variantData['size'],
+                        'color' => $variantData['color'],
+                        'stock_quantity' => $variantData['stock_quantity'],
+                        'sku' => $sku,
+                        'additional_price' => $variantData['additional_price'],
+                    ]);
+                    $savedVariantIds[] = $variant->id;
+                } else {
+                    $newVariant = $product->variants()->create([
+                        'size' => $variantData['size'],
+                        'color' => $variantData['color'],
+                        'stock_quantity' => $variantData['stock_quantity'],
+                        'sku' => $sku,
+                        'additional_price' => $variantData['additional_price'],
+                    ]);
+                    $savedVariantIds[] = $newVariant->id;
+                }
             }
-        }
 
-        // Delete variants that were removed in the UI
-        $product->variants()->whereNotIn('id', $savedVariantIds)->delete();
-
-        // Process deleted images
-        if (!empty($validated['deleted_image_ids'])) {
-            $imagesToDelete = $product->images()->whereIn('id', $validated['deleted_image_ids'])->get();
-            foreach ($imagesToDelete as $img) {
-                $filePath = str_replace('/storage/', '', $img->image_path);
-                Storage::disk('public')->delete($filePath);
-                $img->delete();
+            // Safely remove deleted variants only when not referenced by historical orders
+            $variantsToRemove = $product->variants()->whereNotIn('id', $savedVariantIds)->get();
+            foreach ($variantsToRemove as $variant) {
+                if (OrderItem::where('variant_id', $variant->id)->exists()) {
+                    throw ValidationException::withMessages([
+                        'variants' => "Cannot delete variant '{$variant->sku}' because it is linked to existing orders. Set its stock to 0 instead."
+                    ]);
+                }
+                $variant->delete();
             }
-        }
 
-        // Update colors for existing images
-        if (!empty($validated['existing_image_colors'])) {
-            foreach ($validated['existing_image_colors'] as $imgId => $color) {
-                $product->images()->where('id', $imgId)->update([
-                    'color' => $color === 'general_unspecified' ? null : $color
-                ]);
+            if (!empty($validated['deleted_image_ids'])) {
+                $imagesToDelete = $product->images()->whereIn('id', $validated['deleted_image_ids'])->get();
+                foreach ($imagesToDelete as $img) {
+                    $filePath = str_replace('/storage/', '', $img->image_path);
+                    Storage::disk('public')->delete($filePath);
+                    $img->delete();
+                }
             }
-        }
 
-        // Process new color-grouped images
-        if ($request->file('color_images')) {
-            foreach ($request->file('color_images') as $color => $files) {
-                if (is_array($files)) {
-                    foreach ($files as $index => $file) {
-                        $path = $file->store('products', 'public');
-                        $product->images()->create([
-                            'image_path' => '/storage/' . $path,
-                            'color' => $color === 'general_unspecified' ? null : $color,
-                            'is_primary' => !$product->images()->where('is_primary', true)->exists() && $index === 0,
-                        ]);
+            if (!empty($validated['existing_image_colors'])) {
+                foreach ($validated['existing_image_colors'] as $imgId => $color) {
+                    $product->images()->where('id', $imgId)->update([
+                        'color' => $color === 'general_unspecified' ? null : $color
+                    ]);
+                }
+            }
+
+            if ($request->file('color_images')) {
+                foreach ($request->file('color_images') as $color => $files) {
+                    if (is_array($files)) {
+                        foreach ($files as $index => $file) {
+                            $path = $file->store('products', 'public');
+                            $product->images()->create([
+                                'image_path' => '/storage/' . $path,
+                                'color' => $color === 'general_unspecified' ? null : $color,
+                                'is_primary' => !$product->images()->where('is_primary', true)->exists() && $index === 0,
+                            ]);
+                        }
                     }
                 }
             }
-        }
+        });
 
         Cache::forget('esty_active_products');
         return redirect()->route('admin.products.index')->with('success', 'Product and variants updated successfully.');
@@ -244,5 +273,30 @@ class ProductController extends Controller
 
         Cache::forget('esty_active_products');
         return redirect()->back()->with('success', 'Product status toggled successfully.');
+    }
+
+    /**
+     * Delete a product if it is not referenced by any existing orders.
+     */
+    public function destroy($id)
+    {
+        $product = Product::with('images')->findOrFail($id);
+
+        if (OrderItem::where('product_id', $product->id)->exists()) {
+            return redirect()->back()->withErrors([
+                'product' => 'Cannot delete this product because it is linked to existing orders. Deactivate it instead.'
+            ]);
+        }
+
+        DB::transaction(function () use ($product) {
+            foreach ($product->images as $img) {
+                $filePath = str_replace('/storage/', '', $img->image_path);
+                Storage::disk('public')->delete($filePath);
+            }
+            $product->delete();
+        });
+
+        Cache::forget('esty_active_products');
+        return redirect()->route('admin.products.index')->with('success', 'Product deleted successfully.');
     }
 }
