@@ -34,21 +34,27 @@ class DatabaseSeeder extends Seeder
             ]
         );
 
-        /*
-        // --- Optional Demo Data (Commented out for Production) ---
-        // User::factory()->create([
-        //     'name' => 'John Customer',
-        //     'email' => 'customer@shop.com',
-        //     'password' => Hash::make('password'),
-        //     'role' => 'customer',
-        // ]);
-        // User::factory(5)->create([
-        //     'role' => 'customer',
-        // ]);
-        // $this->call([
-        //     ProductSeeder::class,
-        //     HomepageSeeder::class,
-        // ]);
-        */
+        // 2. Create / Update Demo Customer account
+        User::firstOrCreate(
+            ['email' => 'customer@shop.com'],
+            [
+                'name' => 'John Customer',
+                'password' => Hash::make('password'),
+                'role' => 'customer',
+                'email_verified_at' => now(),
+            ]
+        );
+
+        if (User::where('role', 'customer')->count() < 6) {
+            User::factory(5)->create([
+                'role' => 'customer',
+            ]);
+        }
+
+        // 3. Seed Demo Catalog & Homepage Content
+        $this->call([
+            ProductSeeder::class,
+            HomepageSeeder::class,
+        ]);
     }
 }
