@@ -2,11 +2,11 @@
 
 namespace App\Http\Controllers;
 
-use App\Models\Product;
 use App\Models\Category;
+use App\Models\Product;
+use Illuminate\Support\Facades\Cache;
 use Inertia\Inertia;
 use Inertia\Response;
-use Illuminate\Support\Facades\Cache;
 
 class CatalogController extends Controller
 {
@@ -21,7 +21,7 @@ class CatalogController extends Controller
         $categories = Cache::rememberForever('esty_all_categories', function () {
             return Category::all()->toArray();
         });
-        
+
         return Inertia::render('Products/Index', [
             'products' => $products,
             'categories' => $categories,
@@ -34,13 +34,13 @@ class CatalogController extends Controller
     public function show(string $slug): Response
     {
         $product = Product::with(['category', 'variants', 'images', 'reviews' => function ($query) {
-                $query->with('user')->latest();
+                $query->where('is_approved', true)->with('user')->latest();
             }])
             ->where('slug', $slug)
             ->where('is_active', true)
             ->firstOrFail();
 
-        // Calculate average rating
+        // Calculate average rating from approved reviews only
         $product->average_rating = $product->reviews->avg('rating');
         $product->reviews_count = $product->reviews->count();
 

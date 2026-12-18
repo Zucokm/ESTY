@@ -2,14 +2,13 @@
 
 namespace App\Http\Controllers;
 
-use App\Models\Product;
 use App\Models\Category;
 use App\Models\HeroSlide;
 use App\Models\Lookbook;
+use App\Models\Product;
 use App\Models\Setting;
-use Illuminate\Foundation\Application;
-use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Route;
 use Inertia\Inertia;
 use Inertia\Response;
 
@@ -27,7 +26,7 @@ class HomeController extends Controller
         $categories = Cache::rememberForever('esty_all_categories', function () {
             return Category::all()->toArray();
         });
-        
+
         $heroSlides = Cache::rememberForever('esty_active_slides', function () {
             return HeroSlide::where('is_active', true)->orderBy('sort_order')->get()->toArray();
         });
@@ -35,14 +34,14 @@ class HomeController extends Controller
         $lookbooks = Cache::rememberForever('esty_active_lookbooks', function () {
             return Lookbook::where('is_active', true)->orderBy('sort_order')->get()->toArray();
         });
-        
+
         $settings = Cache::rememberForever('esty_homepage_settings', function () {
             $settingsRaw = Setting::all();
             $settings = [];
             foreach ($settingsRaw as $setting) {
                 $settings[$setting->key] = $setting->value;
             }
-            
+
             $defaults = [
                 'brand_story_title' => 'Crafting a Dialogue Between Material & Form.',
                 'brand_story_text_1' => 'At ESTY, we believe garments should not simply be worn, but experienced.',
@@ -56,7 +55,7 @@ class HomeController extends Controller
                 'feature_1_subtitle' => 'On all domestic orders over 150,000 Ks.',
                 'feature_1_icon' => 'truck',
                 'feature_2_title' => 'Easy Returns',
-                'feature_2_subtitle' => '30-day effortless swap collection service.',
+                'feature_2_subtitle' => '3-day return window for delivered orders.',
                 'feature_2_icon' => 'arrow-path',
                 'feature_3_title' => 'Premium Quality',
                 'feature_3_subtitle' => '100% sustainably grown materials.',
@@ -64,7 +63,6 @@ class HomeController extends Controller
                 'feature_4_title' => 'Bespoke Adjustments',
                 'feature_4_subtitle' => 'Tailored customization for select products.',
                 'feature_4_icon' => 'adjustments',
-
             ];
             return array_merge($defaults, $settings);
         });
@@ -72,8 +70,6 @@ class HomeController extends Controller
         return Inertia::render('Welcome', [
             'canLogin' => Route::has('login'),
             'canRegister' => Route::has('register'),
-            'laravelVersion' => Application::VERSION,
-            'phpVersion' => PHP_VERSION,
             'products' => $products,
             'categories' => $categories,
             'heroSlides' => $heroSlides,

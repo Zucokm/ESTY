@@ -8,41 +8,61 @@ use Illuminate\Http\Request;
 
 class ReportController extends Controller
 {
+    /**
+     * Prefix values that could be interpreted as spreadsheet formulas to prevent CSV injection.
+     */
+    private function sanitizeCsvCell(mixed $value): string
+    {
+        $str = (string) ($value ?? '');
+        if ($str !== '' && in_array($str[0], ['=', '+', '-', '@', "\t", "\r"], true)) {
+            return "'" . $str;
+        }
+        return $str;
+    }
+
     public function exportOrders(Request $request)
     {
-        $orders = Order::with('user')->latest()->get();
-
         $fileName = 'esty_sales_report_' . date('Y-m-d') . '.csv';
 
         $headers = [
-            "Content-type"        => "text/csv",
-            "Content-Disposition" => "attachment; filename=$fileName",
-            "Pragma"              => "no-cache",
-            "Cache-Control"       => "must-revalidate, post-check=0, pre-check=0",
-            "Expires"             => "0"
+            'Content-type'        => 'text/csv',
+            'Content-Disposition' => "attachment; filename={$fileName}",
+            'Pragma'              => 'no-cache',
+            'Cache-Control'       => 'must-revalidate, post-check=0, pre-check=0',
+            'Expires'             => '0',
         ];
 
-        $columns = ['Order ID', 'Customer Name', 'Email', 'Total Amount (Ks)', 'Payment Method', 'Status', 'Township', 'Shipping Address', 'Phone', 'Date Placed'];
+        $columns = [
+            'Order ID',
+            'Customer Name',
+            'Email',
+            'Total Amount (Ks)',
+            'Payment Method',
+            'Status',
+            'Township',
+            'Shipping Address',
+            'Phone',
+            'Date Placed',
+        ];
 
-        $callback = function() use($orders, $columns) {
+        $callback = function () use ($columns) {
             $file = fopen('php://output', 'w');
             fputcsv($file, $columns);
 
-            foreach ($orders as $order) {
-                $row['Order ID']  = 'VR-' . $order->id;
-                $row['Customer Name'] = $order->user ? $order->user->name : 'Guest';
-                $row['Email']    = $order->user ? $order->user->email : '-';
-                $row['Total Amount']  = $order->total_amount;
-                $row['Payment Method']  = $order->payment_method;
-                $row['Status']  = $order->status;
-                $row['Township']  = $order->township;
-
-                $row['Shipping Address']  = $order->shipping_address;
-                $row['Phone']  = $order->phone;
-                $row['Date Placed']  = $order->created_at->format('Y-m-d H:i:s');
-
-                fputcsv($file, array($row['Order ID'], $row['Customer Name'], $row['Email'], $row['Total Amount'], $row['Payment Method'], $row['Status'], $row['Township'], $row['Shipping Address'], $row['Phone'], $row['Date Placed']));
-            }
+            Order::with('user')->latest()->lazy(200)->each(function ($order) use ($file) {
+                fputcsv($file, [
+                    $this->sanitizeCsvCell('ESTY-' . $order->id),
+                    $this->sanitizeCsvCell($order->user ? $order->user->name : 'Guest'),
+                    $this->sanitizeCsvCell($order->user ? $order->user->email : '-'),
+                    $this->sanitizeCsvCell($order->total_amount),
+                    $this->sanitizeCsvCell($order->payment_method),
+                    $this->sanitizeCsvCell($order->status),
+                    $this->sanitizeCsvCell($order->township),
+                    $this->sanitizeCsvCell($order->shipping_address),
+                    $this->sanitizeCsvCell($order->phone),
+                    $this->sanitizeCsvCell($order->created_at?->format('Y-m-d H:i:s')),
+                ]);
+            });
 
             fclose($file);
         };

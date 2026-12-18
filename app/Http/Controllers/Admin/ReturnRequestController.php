@@ -3,17 +3,27 @@
 namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
-use App\Models\ReturnRequest;
+use App\Models\Coupon;
+use App\Models\Order;
+use App\Models\ProductVariant;
 use App\Models\ReturnMessage;
+use App\Models\ReturnRequest;
 use Illuminate\Http\Request;
-use Inertia\Inertia;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
+use Inertia\Inertia;
 
 class ReturnRequestController extends Controller
 {
     public function index()
     {
-        $requests = ReturnRequest::with(['order', 'user'])->withCount(['messages as unread_count' => function($q) { $q->where('is_admin', false)->where('is_read', false); }])->latest()->get();
+        $requests = ReturnRequest::with(['order', 'user'])
+            ->withCount(['messages as unread_count' => function ($q) {
+                $q->where('is_admin', false)->where('is_read', false);
+            }])
+            ->latest()
+            ->get();
+
         return Inertia::render('Admin/ReturnRequests/Index', [
             'returnRequests' => $requests
         ]);
@@ -21,9 +31,13 @@ class ReturnRequestController extends Controller
 
     public function show($id)
     {
-        \App\Models\ReturnMessage::where('return_request_id', $id)->where('is_admin', false)->update(['is_read' => true]);
+        $returnRequest = ReturnRequest::with(['order.items.product.images', 'order.items.variant', 'user', 'messages.user'])
+            ->findOrFail($id);
 
-        $returnRequest = ReturnRequest::with(['order.items.product.images', 'order.items.variant', 'user', 'messages.user'])->findOrFail($id);
+        ReturnMessage::where('return_request_id', $returnRequest->id)
+            ->where('is_admin', false)
+            ->update(['is_read' => true]);
+
         return Inertia::render('Admin/ReturnRequests/Show', [
             'returnRequest' => $returnRequest
         ]);
@@ -31,35 +45,50 @@ class ReturnRequestController extends Controller
 
     public function updateStatus(Request $request, $id)
     {
-        $returnRequest = ReturnRequest::findOrFail($id);
-        
         $validated = $request->validate([
             'status' => 'required|string|in:pending,reviewing,approved,rejected,completed'
         ]);
 
         $newStatus = $validated['status'];
-        
-        // If rejected, order status goes back to delivered
-        if ($newStatus === 'rejected') {
-            $returnRequest->order->update(['status' => 'delivered']);
-        }
-        
-        // If completed (refunded), we trigger the Order stock restoration
-        if ($newStatus === 'completed' && $returnRequest->status !== 'completed') {
-            // Update order status to refunded which we handle in OrderController, 
-            // but actually we can just manually restore stock here.
-            $returnRequest->order->update(['status' => 'refunded']);
-            
-            foreach ($returnRequest->order->items as $item) {
-                if ($item->variant) {
-                    $item->variant->increment('stock_quantity', $item->quantity);
+
+        DB::transaction(function () use ($id, $newStatus) {
+            $returnRequest = ReturnRequest::lockForUpdate()->findOrFail($id);
+            $order = Order::with('items')->lockForUpdate()->findOrFail($returnRequest->order_id);
+
+            $restoreStatuses = ['cancelled', 'returned', 'refunded'];
+
+            // If rejected, order status goes back to delivered
+            if ($newStatus === 'rejected') {
+                $order->update(['status' => 'delivered']);
+            }
+
+            // If completed (refunded), restore stock & coupon only if order wasn't already restored
+            if ($newStatus === 'completed' && $returnRequest->status !== 'completed') {
+                $alreadyRestored = in_array($order->status, $restoreStatuses, true);
+
+                $order->update(['status' => 'refunded']);
+
+                if (!$alreadyRestored) {
+                    foreach ($order->items as $item) {
+                        $variant = ProductVariant::lockForUpdate()->find($item->variant_id);
+                        if ($variant) {
+                            $variant->increment('stock_quantity', $item->quantity);
+                        }
+                    }
+
+                    if ($order->coupon_id) {
+                        Coupon::where('id', $order->coupon_id)
+                            ->where('times_used', '>', 0)
+                            ->lockForUpdate()
+                            ->decrement('times_used');
+                    }
                 }
             }
-        }
 
-        $returnRequest->update([
-            'status' => $newStatus
-        ]);
+            $returnRequest->update([
+                'status' => $newStatus
+            ]);
+        });
 
         return redirect()->back()->with('success', 'Return request status updated.');
     }
